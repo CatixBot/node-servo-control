@@ -36,6 +36,19 @@ It starts this node automatically. In another terminal, command servo 0 to
 
 For several joints or a chosen movement time, publish
 `trajectory_msgs/msg/JointTrajectory` to `/servo_control/joint_trajectory`.
+With Gazebo running, use this example to give both front hip joints a
+one-second move.
+
+```bash
+./run.sh client ros2 topic pub --once /servo_control/joint_trajectory \
+  trajectory_msgs/msg/JointTrajectory \
+  "{joint_names: [front_left_hip_joint, front_right_hip_joint], points: [{positions: [0.03, -0.03], time_from_start: {sec: 1}}]}"
+```
+
+Each angle is in radians and matches the joint name in the same position in
+the list. Replace `positions: [0.03, -0.03]` with `positions: [0.0, 0.0]` and
+run the command again to return both joints to zero.
+
 Use positions and increasing times only. Invalid commands are rejected with a
 reason in the launching terminal. A valid command replaces the current movement;
 omitted joints keep their last commanded positions.
