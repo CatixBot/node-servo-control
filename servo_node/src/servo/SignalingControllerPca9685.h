@@ -3,7 +3,9 @@
 #include "servo/SignalingControllerInterface.h"
 
 #include <PCA9685.h>
+
 #include <mutex>
+#include <cstdint>
 
 namespace servo
 {

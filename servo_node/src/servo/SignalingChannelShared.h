@@ -3,13 +3,14 @@
 #include "servo/SignalingChannelInterface.h"
 
 #include <functional>
+#include <cstdint>
 
 namespace servo
 {
     class SignalingChannelShared : public ISignalingChannel
     {
     public:
-        SignalingChannelShared(uint8_t signalingChannelIndex, 
+        SignalingChannelShared(uint8_t signalingChannelIndex,
             std::function<bool(double)> signalingChannelAccessor);
 
     public:

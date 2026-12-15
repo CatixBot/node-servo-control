@@ -1,230 +1,331 @@
+// Copyright (c) 2026 CatixBot
+// SPDX-License-Identifier: MIT
 #include "ServoNode.h"
 
-#include "servo/SignalingControllerPCA9685.h"
-#include "servo/SignalingChannelShared.h"
-#include "servo/ServoMG90S.h"
+#include "servo/SignalingControllerPca9685.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
+#include <set>
+#include <stdexcept>
 
-//---------------------------------------------------------------------------
-
-#define NUMBER_OF_CHANNELS 8
-
-//---------------------------------------------------------------------------
-
-std::unique_ptr<servo::ISignalingController> makeSignalingController()
+namespace
 {
-    return std::make_unique<servo::SignalingControllerPCA9685>();
+    constexpr size_t NUMBER_OF_SERVOS = 8;
+    using std::placeholders::_1;
 }
-
-std::vector<std::shared_ptr<servo::ISignalingChannel>> makeSignalingChannels(
-    size_t numberOfChannels, servo::ISignalingController& signalingController)
-{
-    std::vector<std::shared_ptr<servo::ISignalingChannel>> channels;
-
-    for (size_t i = 0; i < numberOfChannels; ++i)
-    {
-        channels.emplace_back(std::shared_ptr<servo::ISignalingChannel>(
-            signalingController.makeSignalingChannel(i)));
-    }
-
-    return channels;
-}
-
-std::vector<std::shared_ptr<servo::IServo>> makeServos(
-    const std::vector<std::shared_ptr<servo::ISignalingChannel>>& signalingChannels)
-{
-    const size_t EXPECTED_NUMBER_OF_CHANNELS = 8;
-    const size_t PROVIDED_NUMBER_OF_CHANNELS = signalingChannels.size();
-
-    if (PROVIDED_NUMBER_OF_CHANNELS < EXPECTED_NUMBER_OF_CHANNELS)
-    {
-        ROS_ERROR("Signaling channels can't be constructed as %d signaling channels provided, \
-            but %d signaling channels expected", PROVIDED_NUMBER_OF_CHANNELS, EXPECTED_NUMBER_OF_CHANNELS);
-        return {};
-    }
-
-    std::vector<std::shared_ptr<servo::IServo>> servos;
-    for (size_t i = 0; i < PROVIDED_NUMBER_OF_CHANNELS; ++i)
-    {
-        servos.emplace_back(std::make_shared<servo::ServoMG90S>(static_cast<uint8_t>(i), signalingChannels[i]));
-    }
-
-    return servos;
-}
-
-//---------------------------------------------------------------------------
 
 ServoNode::ServoNode()
+    : Node("servo_node")
 {
+    loadParameters();
     buildSignalingChannelComponents();
     buildServoComponents();
     buildCalibrationTableComponents();
+
+    RCLCPP_INFO(get_logger(), "Servo backend: %s", backend.c_str());
 }
 
-void ServoNode::listenerSignalingChannelState(const catix_messages::SignalingChannelStateConstPtr &signalingChannelState)
+void ServoNode::loadParameters()
 {
-    const size_t signalingChannelIndex = static_cast<size_t>(signalingChannelState->signaling_channel_index);
-    const double signalStrengthPercentage = signalingChannelState->signal_strength_percentage;
+    backend = declare_parameter("backend", "simulation");
+    jointNames = declare_parameter<std::vector<std::string>>("joints", std::vector<std::string>{});
+    const double maximumVelocity = declare_parameter("max_velocity", 0.1);
+    const double minimumCommandDuration = declare_parameter("command_duration", 0.0);
 
-    if (signalingChannelIndex >= this->channels.size())
+    if (jointNames.size() != NUMBER_OF_SERVOS ||
+        std::set<std::string>(jointNames.begin(), jointNames.end()).size() != NUMBER_OF_SERVOS ||
+        !std::isfinite(maximumVelocity) || maximumVelocity <= 0 ||
+        !std::isfinite(minimumCommandDuration) || minimumCommandDuration < 0)
     {
-        ROS_ERROR("Signaling channel %d: Can't set signal strength %f%% as channel is not available", 
-            signalingChannelIndex, signalStrengthPercentage);
-        return;
+        throw std::runtime_error("Invalid joint configuration");
     }
 
-    this->channels[signalingChannelIndex]->setStrength(signalStrengthPercentage);
-    ROS_INFO("Signaling channel %d: [%f%%]", signalingChannelIndex, signalStrengthPercentage);
-}
-
-void ServoNode::listenerSignalingDrop(const std_msgs::EmptyConstPtr &dropEventMessage)
-{
-    if (this->signalingController == nullptr)
+    channelMapping = declare_parameter<std::vector<int64_t>>("channels", {0, 1, 2, 3, 4, 5, 6, 7});
+    if (channelMapping.size() != NUMBER_OF_SERVOS ||
+        std::set<int64_t>(channelMapping.begin(), channelMapping.end()).size() != NUMBER_OF_SERVOS ||
+        std::any_of(channelMapping.begin(), channelMapping.end(),
+            [](int64_t channel) { return channel < 0 || channel >= 16; }))
     {
-        ROS_WARN("Signaling controller: can't drop signaling channels as controller is not available");
-        return;
+        throw std::runtime_error("Invalid PCA9685 channel mapping");
     }
 
-    this->signalingController->dropAllChannels();
-}
-
-void ServoNode::listenerServoState(const catix_messages::ServoStateConstPtr &servoState)
-{
-    const size_t servoIndex = static_cast<size_t>(servoState->servo_index);
-    const double rotateAngle = servoState->rotate_angle;
-
-    if (servoIndex >= this->servos.size())
+    if (backend != "simulation" && backend != "hardware")
     {
-        ROS_ERROR("Servo %d: can't set rotate angle as servo is not available", servoIndex);
-        return;
+        throw std::runtime_error("Choose simulation or hardware backend");
     }
 
-    if(!this->servos[servoIndex]->setAngle(rotateAngle))
-    {
-        ROS_ERROR("Servo %d: can't set rotate angle %frad value", 
-            servoIndex, rotateAngle);
-        return;
-    }
-
-    ROS_INFO("Servo %d: [%frad]",  servoIndex, rotateAngle);
-}
-
-void ServoNode::listenerCalibrationFirstPoint(const catix_messages::CalibrationPointValueConstPtr &calibrationPointValue)
-{
-    size_t servoIndex = static_cast<size_t>(calibrationPointValue->servo_index);
-    auto signalStrengthPercentage = calibrationPointValue->signal_strength_percentage;
-    auto rotateAngle = calibrationPointValue->rotate_angle;
-
-    this->calibrationTable->resetPoints(servoIndex);
-    ROS_INFO("Servo %d: calibration points reset to undefined state", servoIndex);
-
-    if(!this->calibrationTable->setFirstPoint(servoIndex, signalStrengthPercentage, rotateAngle))
-    {
-        ROS_ERROR("Servo %d: can't set first calibration point", servoIndex);
-        return;
-    }
-
-    ROS_INFO("Servo %d: first calibration point set to [%f%%; %frad]",  
-        servoIndex, signalStrengthPercentage, rotateAngle);
-}
-
-void ServoNode::listenerCalibrationSecondPoint(const catix_messages::CalibrationPointValueConstPtr &calibrationPointValue)
-{
-    size_t servoIndex = static_cast<size_t>(calibrationPointValue->servo_index);
-    auto signalStrengthPercentage = calibrationPointValue->signal_strength_percentage;
-    auto rotateAngle = calibrationPointValue->rotate_angle;
-
-    if(!this->calibrationTable->setSecondPoint(servoIndex, signalStrengthPercentage, rotateAngle))
-    {
-        ROS_ERROR("Servo %d: can't set second calibration point", servoIndex);
-        return;
-    }
-
-    ROS_INFO("Servo %d: second calibration point set to [%f%%; %frad]",  
-        servoIndex, signalStrengthPercentage, rotateAngle);
-}
-
-void ServoNode::listenerCalibrationLowerLimit(const catix_messages::CalibrationLimitValueConstPtr &calibrationLimitValue)
-{
-    const size_t servoIndex = static_cast<size_t>(calibrationLimitValue->servo_index);
-    const double signalStrengthPercentage = calibrationLimitValue->signal_strength_percentage;
-
-    if(!this->calibrationTable->setLowerLimit(servoIndex, signalStrengthPercentage))
-    {
-        ROS_ERROR("Servo %d: can't set lower limit", servoIndex);
-        return;
-    }
-
-    ROS_INFO("Servo %d: lower limit set to [%f%%]", servoIndex, signalStrengthPercentage);
-}
-
-void ServoNode::listenerCalibrationUpperLimit(const catix_messages::CalibrationLimitValueConstPtr &calibrationLimitValue)
-{
-    const size_t servoIndex = static_cast<size_t>(calibrationLimitValue->servo_index);
-    const double signalStrengthPercentage = calibrationLimitValue->signal_strength_percentage;
-
-    if(!this->calibrationTable->setUpperLimit(servoIndex, signalStrengthPercentage))
-    {
-        ROS_ERROR("Servo %d: can't set upper limit", servoIndex);
-        return;
-    }
-        
-    ROS_INFO("Servo %d: upper limit set to [%f%%]", servoIndex, signalStrengthPercentage);
+    servoTrajectory = std::make_unique<ServoTrajectory>(
+        jointNames, maximumVelocity, minimumCommandDuration);
 }
 
 void ServoNode::buildSignalingChannelComponents()
 {
-    this->signalingController = makeSignalingController();
-    this->channels = makeSignalingChannels(NUMBER_OF_CHANNELS, *this->signalingController);
-    this->subscriberSignalingChannel = nodeHandle.subscribe("Catix/SignalingChannel", 
-        10, &ServoNode::listenerSignalingChannelState, this);
-    this->subscriberSignalingDrop = nodeHandle.subscribe("Catix/SignalingDrop", 
-        1, &ServoNode::listenerSignalingDrop, this);
-    ROS_INFO("Signaling channel: components built");
+    if (backend == "hardware")
+    {
+        signalingController = std::make_unique<servo::SignalingControllerPCA9685>();
+        for (size_t i = 0; i < NUMBER_OF_SERVOS; ++i)
+        {
+            channels.emplace_back(signalingController->makeSignalingChannel(channelMapping[i]));
+        }
+    }
+
+    subscriberSignalingChannel = create_subscription<catix_messages::msg::SignalingChannelState>(
+        "Catix/SignalingChannel", 10, std::bind(&ServoNode::listenerSignalingChannelState, this, _1));
+    subscriberSignalingDrop = create_subscription<std_msgs::msg::Empty>(
+        "Catix/SignalingDrop", 1, std::bind(&ServoNode::listenerSignalingDrop, this, _1));
 }
 
 void ServoNode::buildServoComponents()
 {
-    this->servos = makeServos(this->channels);
-    subscriberServo = nodeHandle.subscribe("Catix/Servo", 10, &ServoNode::listenerServoState, this);
-    ROS_INFO("Servo: listener ready");
+    for (size_t i = 0; i < channels.size(); ++i)
+    {
+        servos.emplace_back(std::make_shared<servo::ServoMG90S>(static_cast<uint8_t>(i), channels[i]));
+    }
+
+    publisherSimulation = create_publisher<ServoTrajectory::Trajectory>(
+        "/simulation_joint_controller/joint_trajectory", 10);
+    subscriberServo = create_subscription<catix_messages::msg::ServoState>(
+        "Catix/Servo", 10, std::bind(&ServoNode::listenerServoState, this, _1));
+    subscriberJointTrajectory = create_subscription<ServoTrajectory::Trajectory>(
+        "/servo_control/joint_trajectory", 10, std::bind(&ServoNode::listenerJointTrajectory, this, _1));
+    servoUpdateTimer = create_wall_timer(
+        std::chrono::milliseconds(20), std::bind(&ServoNode::updateServos, this));
 }
 
 void ServoNode::buildCalibrationTableComponents()
 {
-    this->calibrationTable = std::make_unique<servo::CalibrationTable>(nodeHandle, NUMBER_OF_CHANNELS);
-    for (size_t i = 0; i < this->servos.size(); ++i)
+    if (signalingController)
     {
-        this->calibrationTable->subscribeListener(i, this->servos[i]);
+        calibrationTable = std::make_unique<servo::CalibrationTable>(*this, NUMBER_OF_SERVOS);
+        for (size_t i = 0; i < servos.size(); ++i)
+        {
+            calibrationTable->subscribeListener(i, servos[i]);
+        }
+        calibrationTable->updateListeners();
+        const auto path = declare_parameter<std::string>("calibration_file", "");
+        if (!path.empty())
+        {
+            calibrationTable->enableFileSaving(path);
+        }
     }
 
-    this->calibrationTable->updateListeners();
-    ROS_INFO("Calibration table: subscribers ready");
-
-    subscriberCalibrationFirstPoint = nodeHandle.subscribe("Catix/CalibrationFirstPoint", 1, &ServoNode::listenerCalibrationFirstPoint, this);
-    ROS_INFO("Calibration table: first point listener ready");
-
-    subscriberCalibrationSecondPoint = nodeHandle.subscribe("Catix/CalibrationSecondPoint", 1, &ServoNode::listenerCalibrationSecondPoint, this);
-    ROS_INFO("Calibration table: second point listener ready");
-
-    subscriberCalibrationLowerLimit = nodeHandle.subscribe("Catix/CalibrationLowerLimit", 1, &ServoNode::listenerCalibrationLowerLimit, this);
-    ROS_INFO("Calibration table: lower limit listener ready");
-
-    subscriberCalibrationUpperLimit = nodeHandle.subscribe("Catix/CalibrationUpperLimit", 1, &ServoNode::listenerCalibrationUpperLimit, this);
-    ROS_INFO("Calibration table: upper limit listener ready");
+    subscriberCalibrationFirstPoint = create_subscription<catix_messages::msg::CalibrationPointValue>(
+        "Catix/CalibrationFirstPoint", 10, std::bind(&ServoNode::listenerCalibrationFirstPoint, this, _1));
+    subscriberCalibrationSecondPoint = create_subscription<catix_messages::msg::CalibrationPointValue>(
+        "Catix/CalibrationSecondPoint", 10, std::bind(&ServoNode::listenerCalibrationSecondPoint, this, _1));
+    subscriberCalibrationLowerLimit = create_subscription<catix_messages::msg::CalibrationLimitValue>(
+        "Catix/CalibrationLowerLimit", 10, std::bind(&ServoNode::listenerCalibrationLowerLimit, this, _1));
+    subscriberCalibrationUpperLimit = create_subscription<catix_messages::msg::CalibrationLimitValue>(
+        "Catix/CalibrationUpperLimit", 10, std::bind(&ServoNode::listenerCalibrationUpperLimit, this, _1));
 }
 
-int main(int argc, char **argv)
+void ServoNode::listenerServoState(const catix_messages::msg::ServoState::ConstSharedPtr& servoState)
 {
-    ros::init(argc, argv, "ServoNode");
-    if (!ros::master::check())
+    if (!canCommandServos())
     {
-        std::cerr << "ROS Master is not running" << std::endl;
+        return;
+    }
+
+    std::string rejectionReason;
+    if (!servoTrajectory->setTarget(servoState->servo_index, servoState->rotate_angle,
+        now(), rejectionReason))
+    {
+        rejectCommand(rejectionReason);
+        return;
+    }
+    publishSimulationTrajectory();
+}
+
+void ServoNode::listenerJointTrajectory(const ServoTrajectory::Trajectory::ConstSharedPtr& trajectory)
+{
+    if (!canCommandServos())
+    {
+        return;
+    }
+
+    std::string rejectionReason;
+    if (!servoTrajectory->setTrajectory(*trajectory, now(), rejectionReason))
+    {
+        rejectCommand(rejectionReason);
+        return;
+    }
+    publishSimulationTrajectory();
+}
+
+bool ServoNode::canCommandServos()
+{
+    if (signalingController && std::any_of(servos.begin(), servos.end(),
+        [](const auto& servo) { return !servo->isCalibrated(); }))
+    {
+        rejectCommand("calibrate all servos before commanding hardware");
+        return false;
+    }
+    return true;
+}
+
+void ServoNode::publishSimulationTrajectory()
+{
+    if (!signalingController)
+    {
+        publisherSimulation->publish(servoTrajectory->getTrajectory());
+    }
+}
+
+void ServoNode::updateServos()
+{
+    if (!servoTrajectory->hasTrajectory())
+    {
+        return;
+    }
+
+    servoTrajectory->updateCommandedPositions(now());
+    if (!signalingController)
+    {
+        return;
+    }
+
+    const auto& positions = servoTrajectory->getCommandedPositions();
+    for (size_t i = 0; i < servos.size(); ++i)
+    {
+        if (!servos[i]->setAngle(positions[i]))
+        {
+            rejectCommand("servo write failed or calibration missing");
+            servoTrajectory->clear();
+            signalingController->dropAllChannels();
+            return;
+        }
+    }
+}
+
+void ServoNode::listenerSignalingChannelState(
+    const catix_messages::msg::SignalingChannelState::ConstSharedPtr& signalingChannelState)
+{
+    const size_t channelIndex = signalingChannelState->signaling_channel_index;
+    const double signalStrength = signalingChannelState->signal_strength_percentage;
+    if (!signalingController || channelIndex >= channels.size() ||
+        !std::isfinite(signalStrength) || signalStrength < 5 || signalStrength > 20)
+    {
+        rejectCommand("invalid calibration PWM command");
+        return;
+    }
+
+    servoTrajectory->clear();
+    channels[channelIndex]->setStrength(signalStrength);
+}
+
+void ServoNode::listenerSignalingDrop(const std_msgs::msg::Empty::ConstSharedPtr&)
+{
+    servoTrajectory->updateCommandedPositions(now());
+    servoTrajectory->clear();
+    if (signalingController)
+    {
+        signalingController->dropAllChannels();
+    }
+    else
+    {
+        publishHoldPosition();
+    }
+}
+
+void ServoNode::publishHoldPosition()
+{
+    ServoTrajectory::Trajectory trajectory;
+    trajectory.joint_names = jointNames;
+    trajectory_msgs::msg::JointTrajectoryPoint point;
+    point.positions = servoTrajectory->getCommandedPositions();
+    point.time_from_start = rclcpp::Duration::from_seconds(0.02);
+    trajectory.points.push_back(point);
+    publisherSimulation->publish(trajectory);
+}
+
+bool ServoNode::validateCalibration(size_t index, double signalStrength, double angle)
+{
+    if (!calibrationTable || index >= NUMBER_OF_SERVOS ||
+        !std::isfinite(signalStrength) || !std::isfinite(angle) || signalStrength < 5 || signalStrength > 20)
+    {
+        rejectCommand("invalid calibration value");
+        return false;
+    }
+    return true;
+}
+
+void ServoNode::listenerCalibrationFirstPoint(
+    const catix_messages::msg::CalibrationPointValue::ConstSharedPtr& calibrationPointValue)
+{
+    const size_t servoIndex = calibrationPointValue->servo_index;
+    const double signalStrength = calibrationPointValue->signal_strength_percentage;
+    const double rotateAngle = calibrationPointValue->rotate_angle;
+    if (!validateCalibration(servoIndex, signalStrength, rotateAngle))
+    {
+        return;
+    }
+
+    calibrationTable->resetPoints(servoIndex);
+    calibrationTable->setFirstPoint(servoIndex, signalStrength, rotateAngle);
+}
+
+void ServoNode::listenerCalibrationSecondPoint(
+    const catix_messages::msg::CalibrationPointValue::ConstSharedPtr& calibrationPointValue)
+{
+    const size_t servoIndex = calibrationPointValue->servo_index;
+    const double signalStrength = calibrationPointValue->signal_strength_percentage;
+    const double rotateAngle = calibrationPointValue->rotate_angle;
+    if (!validateCalibration(servoIndex, signalStrength, rotateAngle))
+    {
+        return;
+    }
+
+    calibrationTable->setSecondPoint(servoIndex, signalStrength, rotateAngle);
+}
+
+void ServoNode::listenerCalibrationLowerLimit(
+    const catix_messages::msg::CalibrationLimitValue::ConstSharedPtr& calibrationLimitValue)
+{
+    const size_t servoIndex = calibrationLimitValue->servo_index;
+    const double signalStrength = calibrationLimitValue->signal_strength_percentage;
+    if (!validateCalibration(servoIndex, signalStrength, 0))
+    {
+        return;
+    }
+
+    calibrationTable->setLowerLimit(servoIndex, signalStrength);
+}
+
+void ServoNode::listenerCalibrationUpperLimit(
+    const catix_messages::msg::CalibrationLimitValue::ConstSharedPtr& calibrationLimitValue)
+{
+    const size_t servoIndex = calibrationLimitValue->servo_index;
+    const double signalStrength = calibrationLimitValue->signal_strength_percentage;
+    if (!validateCalibration(servoIndex, signalStrength, 0))
+    {
+        return;
+    }
+
+    calibrationTable->setUpperLimit(servoIndex, signalStrength);
+}
+
+void ServoNode::rejectCommand(const std::string& reason)
+{
+    RCLCPP_WARN(get_logger(), "Rejected command: %s", reason.c_str());
+}
+
+int main(int argc, char** argv)
+{
+    rclcpp::init(argc, argv);
+
+    try
+    {
+        rclcpp::spin(std::make_shared<ServoNode>());
+    }
+    catch (const std::exception& error)
+    {
+        RCLCPP_FATAL(rclcpp::get_logger("servo_node"), "%s", error.what());
+        rclcpp::shutdown();
         return 1;
     }
 
-    ServoNode ServoNode;
-    ros::spin();
+    rclcpp::shutdown();
     return 0;
 }

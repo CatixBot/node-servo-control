@@ -5,6 +5,7 @@
 #include "servo/SignalingChannelInterface.h"
 
 #include <memory>
+#include <cstdint>
 
 namespace servo
 {
@@ -14,6 +15,7 @@ namespace servo
         ServoMG90S(uint8_t servoIndex, std::shared_ptr<servo::ISignalingChannel> signalingChannel);
 
     public:
+        bool isCalibrated() const;
         bool setAngle(double angleRadians) override;
         void setParameters(servo::ServoParameters servoParameters) override;
 

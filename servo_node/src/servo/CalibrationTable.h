@@ -3,7 +3,9 @@
 #include "servo/ServoParameters.h"
 #include "servo/ServoInterface.h"
 
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
+#include <std_srvs/srv/trigger.hpp>
+
 #include <vector>
 
 namespace servo
@@ -11,7 +13,7 @@ namespace servo
     class CalibrationTable
     {
     public:
-        CalibrationTable(ros::NodeHandle &nodeHandle, size_t tableSize);
+        CalibrationTable(rclcpp::Node &nodeHandle, size_t tableSize);
 
     public:
         void resetPoints(size_t index);
@@ -23,6 +25,7 @@ namespace servo
 
         void subscribeListener(size_t index, std::shared_ptr<servo::IServo> servo);
         void updateListeners();
+        void enableFileSaving(const std::string& path);
 
     private:
         struct CalibrationPoints
@@ -49,12 +52,14 @@ namespace servo
         double loadUpperLimit(std::string servoKey);
 
         void notifyServoParameters(size_t index);
+        void saveToFile(const std::string& path);
 
     private:
-        ros::NodeHandle &nodeHandle;
+        rclcpp::Node &nodeHandle;
 
         std::vector<std::shared_ptr<servo::IServo>> tableListeners;
         std::vector<servo::ServoParameters> tableOutput;
         std::vector<CalibrationPoints> tableInput;
+        rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr saveService;
     };
 }

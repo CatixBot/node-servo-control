@@ -1,7 +1,7 @@
-#include "servo/SignalingControllerPCA9685.h"
+#include "servo/SignalingControllerPca9685.h"
 #include "servo/SignalingChannelShared.h"
 
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 
 //---------------------------------------------------------------------
 
@@ -25,7 +25,7 @@ std::unique_ptr<servo::ISignalingChannel> servo::SignalingControllerPCA9685::mak
         auto pSharedControllerPCA9685 = pWeakControllerPCA9685.lock();
         if (pSharedControllerPCA9685 == nullptr)
         {
-            ROS_ERROR("Signaling channel %d: PWM controller is not available", signalingChannelIndex);
+            RCLCPP_ERROR(rclcpp::get_logger("servo_node"), "Signaling channel %d: PWM controller is not available", signalingChannelIndex);
             return false;
         }
 
