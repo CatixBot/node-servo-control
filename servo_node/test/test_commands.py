@@ -11,6 +11,7 @@ from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rcl_interfaces.msg import Log
 from catix_messages.msg import ServoState
+from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 NAMES = ['front_left_hip_joint', 'front_left_knee_joint', 'front_right_hip_joint', 'front_right_knee_joint', 'rear_right_hip_joint', 'rear_right_knee_joint', 'rear_left_hip_joint', 'rear_left_knee_joint']
@@ -131,3 +132,20 @@ def test_replacement_and_drop_use_commanded_pose(system):
     wait(lambda: len(outputs) > count)
     assert outputs[-1].points[-1].positions[0] == pytest.approx(held)
     assert outputs[-1].joint_names == NAMES
+
+
+def test_stand_sends_one_trajectory_for_all_joints(system):
+    node, _, _, outputs, _, wait = system
+    stand = node.create_client(Trigger, '/servo_node/stand')
+    wait(stand.service_is_ready)
+    count = len(outputs)
+    result = stand.call_async(Trigger.Request())
+    wait(lambda: result.done() and len(outputs) > count)
+
+    assert result.result().success, result.result().message
+    assert len(outputs) == count + 1
+    assert outputs[-1].joint_names == NAMES
+    assert len(outputs[-1].points) == 1
+    degrees = [-60, -75, 60, 75, -60, -75, 60, 75]
+    assert outputs[-1].points[0].positions == pytest.approx(list(map(math.radians, degrees)))
+    assert outputs[-1].points[0].time_from_start.sec >= 16

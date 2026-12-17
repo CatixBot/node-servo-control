@@ -20,6 +20,8 @@ public:
 
     bool setTarget(size_t servoIndex, double angle, const rclcpp::Time& now,
         std::string& rejectionReason);
+    bool setTargetPose(const std::vector<double>& positions, const rclcpp::Time& now,
+        std::string& rejectionReason, double minimumDuration = 0.0);
     bool setTrajectory(const Trajectory& input, const rclcpp::Time& now,
         std::string& rejectionReason);
     void updateCommandedPositions(const rclcpp::Time& now);
@@ -30,6 +32,8 @@ public:
     const std::vector<double>& getCommandedPositions() const;
 
 private:
+    bool startMove(std::vector<double> positions, const rclcpp::Time& now,
+        std::string& rejectionReason, double minimumDuration = 0.0);
     void startTrajectory(Trajectory result, const rclcpp::Time& now);
     bool resolveJointIndices(const std::vector<std::string>& names,
         std::vector<size_t>& indices, std::string& rejectionReason) const;

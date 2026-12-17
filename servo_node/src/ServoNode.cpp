@@ -31,6 +31,8 @@ void ServoNode::loadParameters()
 {
     backend = declare_parameter("backend", "simulation");
     jointNames = declare_parameter<std::vector<std::string>>("joints", std::vector<std::string>{});
+    declare_parameter<std::vector<double>>("standing_pose", std::vector<double>{});
+    declare_parameter("standing_pose_duration", 16.0);
     const double maximumVelocity = declare_parameter("max_velocity", 0.1);
     const double minimumCommandDuration = declare_parameter("command_duration", 0.0);
 
@@ -90,6 +92,19 @@ void ServoNode::buildServoComponents()
         "Catix/Servo", 10, std::bind(&ServoNode::listenerServoState, this, _1));
     subscriberJointTrajectory = create_subscription<ServoTrajectory::Trajectory>(
         "/servo_control/joint_trajectory", 10, std::bind(&ServoNode::listenerJointTrajectory, this, _1));
+    using Trigger = std_srvs::srv::Trigger;
+    standingPoseService = create_service<Trigger>("~/stand",
+        [this](const std::shared_ptr<Trigger::Request>, std::shared_ptr<Trigger::Response> response) {
+            response->success = moveToStandingPose(response->message);
+            if (response->success)
+            {
+                response->message = "Standing pose trajectory accepted";
+            }
+            else
+            {
+                rejectCommand(response->message);
+            }
+        });
     servoUpdateTimer = create_wall_timer(
         std::chrono::milliseconds(20), std::bind(&ServoNode::updateServos, this));
 }
@@ -123,14 +138,9 @@ void ServoNode::buildCalibrationTableComponents()
 
 void ServoNode::listenerServoState(const catix_messages::msg::ServoState::ConstSharedPtr& servoState)
 {
-    if (!canCommandServos())
-    {
-        return;
-    }
-
     std::string rejectionReason;
-    if (!servoTrajectory->setTarget(servoState->servo_index, servoState->rotate_angle,
-        now(), rejectionReason))
+    if (!canCommandServos(rejectionReason) ||
+        !servoTrajectory->setTarget(servoState->servo_index, servoState->rotate_angle, now(), rejectionReason))
     {
         rejectCommand(rejectionReason);
         return;
@@ -140,13 +150,8 @@ void ServoNode::listenerServoState(const catix_messages::msg::ServoState::ConstS
 
 void ServoNode::listenerJointTrajectory(const ServoTrajectory::Trajectory::ConstSharedPtr& trajectory)
 {
-    if (!canCommandServos())
-    {
-        return;
-    }
-
     std::string rejectionReason;
-    if (!servoTrajectory->setTrajectory(*trajectory, now(), rejectionReason))
+    if (!canCommandServos(rejectionReason) || !servoTrajectory->setTrajectory(*trajectory, now(), rejectionReason))
     {
         rejectCommand(rejectionReason);
         return;
@@ -154,14 +159,51 @@ void ServoNode::listenerJointTrajectory(const ServoTrajectory::Trajectory::Const
     publishSimulationTrajectory();
 }
 
-bool ServoNode::canCommandServos()
+bool ServoNode::canCommandServos(std::string& rejectionReason) const
 {
     if (signalingController && std::any_of(servos.begin(), servos.end(),
         [](const auto& servo) { return !servo->isCalibrated(); }))
     {
-        rejectCommand("calibrate all servos before commanding hardware");
+        rejectionReason = "calibrate all servos before commanding hardware";
         return false;
     }
+    return true;
+}
+
+bool ServoNode::moveToStandingPose(std::string& rejectionReason)
+{
+    if (!canCommandServos(rejectionReason))
+    {
+        return false;
+    }
+    if (!signalingController && publisherSimulation->get_subscription_count() == 0)
+    {
+        rejectionReason = "simulation joint controller is not connected";
+        return false;
+    }
+
+    const auto positions = get_parameter("standing_pose").as_double_array();
+    if (positions.size() != jointNames.size())
+    {
+        rejectionReason = "configure standing_pose with one angle per joint";
+        return false;
+    }
+
+    for (size_t i = 0; i < servos.size(); ++i)
+    {
+        if (!servos[i]->isAngleInCalibratedRange(positions[i]))
+        {
+            rejectionReason = "standing pose is outside the calibrated range of " + jointNames[i];
+            return false;
+        }
+    }
+
+    const double minimumDuration = get_parameter("standing_pose_duration").as_double();
+    if (!servoTrajectory->setTargetPose(positions, now(), rejectionReason, minimumDuration))
+    {
+        return false;
+    }
+    publishSimulationTrajectory();
     return true;
 }
 

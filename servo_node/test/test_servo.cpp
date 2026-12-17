@@ -22,3 +22,23 @@ TEST(Servo, UncalibratedAndNonFiniteCommandsNeverReachPWM) {
     p.signalStrengthMinimum = 19.; p.signalStrengthMaximum = 6.; servo.setParameters(p);
     EXPECT_FALSE(servo.setAngle(0)); EXPECT_EQ(channel->writes, 2);
 }
+
+TEST(Servo, ChecksStandingTargetAgainstCalibrationWithoutWritingPwm)
+{
+    auto channel = std::make_shared<Channel>();
+    servo::ServoMG90S servo(0, channel);
+    EXPECT_FALSE(servo.isAngleInCalibratedRange(0.0));
+
+    servo::ServoParameters parameters;
+    parameters.signalStrengthOffset = 12.0;
+    parameters.signalStrengthToAngleSlope = -4.0;
+    parameters.signalStrengthMinimum = 8.0;
+    parameters.signalStrengthMaximum = 18.0;
+    servo.setParameters(parameters);
+
+    EXPECT_TRUE(servo.isAngleInCalibratedRange(-1.5));
+    EXPECT_TRUE(servo.isAngleInCalibratedRange(1.0));
+    EXPECT_FALSE(servo.isAngleInCalibratedRange(-1.6));
+    EXPECT_FALSE(servo.isAngleInCalibratedRange(1.1));
+    EXPECT_EQ(channel->writes, 0);
+}

@@ -31,11 +31,23 @@ bool servo::ServoMG90S::isCalibrated() const
     return !(!std::isfinite(servoParameters.signalStrengthToAngleSlope) || servoParameters.signalStrengthToAngleSlope == 0.0 || !std::isfinite(servoParameters.signalStrengthOffset) || !std::isfinite(servoParameters.signalStrengthMinimum) || !std::isfinite(servoParameters.signalStrengthMaximum) || servoParameters.signalStrengthMinimum < 5 || servoParameters.signalStrengthMaximum > 20 || servoParameters.signalStrengthMinimum > servoParameters.signalStrengthMaximum);
 }
 
+double servo::ServoMG90S::signalStrengthForAngle(double angleRadians) const
+{
+    return this->servoParameters.signalStrengthToAngleSlope * angleRadians +
+        servoParameters.signalStrengthOffset;
+}
+
+bool servo::ServoMG90S::isAngleInCalibratedRange(double angleRadians) const
+{
+    if (!isCalibrated() || !std::isfinite(angleRadians)) { return false; }
+    const double strength = signalStrengthForAngle(angleRadians);
+    return strength >= servoParameters.signalStrengthMinimum && strength <= servoParameters.signalStrengthMaximum;
+}
+
 bool servo::ServoMG90S::setAngle(double angleRadians)
 {
     if (!std::isfinite(angleRadians) || !isCalibrated()) { return false; }
-    float signalStrengthPercentage = this->servoParameters.signalStrengthToAngleSlope * angleRadians +
-        servoParameters.signalStrengthOffset;
+    float signalStrengthPercentage = signalStrengthForAngle(angleRadians);
 
     if (signalStrengthPercentage > this->servoParameters.signalStrengthMaximum)
     {

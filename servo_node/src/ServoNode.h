@@ -8,6 +8,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/empty.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <catix_messages/msg/calibration_limit_value.hpp>
 #include <catix_messages/msg/calibration_point_value.hpp>
 #include <catix_messages/msg/servo_state.hpp>
@@ -44,7 +45,8 @@ private:
     void buildServoComponents();
     void buildCalibrationTableComponents();
 
-    bool canCommandServos();
+    bool canCommandServos(std::string& rejectionReason) const;
+    bool moveToStandingPose(std::string& rejectionReason);
     void publishSimulationTrajectory();
     void updateServos();
     void publishHoldPosition();
@@ -63,6 +65,7 @@ private:
     std::unique_ptr<servo::CalibrationTable> calibrationTable;
 
     rclcpp::Publisher<ServoTrajectory::Trajectory>::SharedPtr publisherSimulation;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr standingPoseService;
     rclcpp::Subscription<catix_messages::msg::ServoState>::SharedPtr subscriberServo;
     rclcpp::Subscription<ServoTrajectory::Trajectory>::SharedPtr subscriberJointTrajectory;
     rclcpp::Subscription<catix_messages::msg::SignalingChannelState>::SharedPtr subscriberSignalingChannel;

@@ -69,6 +69,24 @@ calibration for every servo before commanding movement. Hardware output is
 compiled and tested with a fake signaling channel; it has not been tested on a
 physical robot.
 
+## Standing pose
+
+Once the CatixBot model has settled in Gazebo or the calibrated hardware node
+has started, run this from `docker-compose` in the same ROS domain as `servo_node`.
+
+```bash
+./run.sh client ros2 service call /servo_node/stand std_srvs/srv/Trigger '{}'
+```
+
+The service sends one trajectory for all eight joints. It plans the move from
+the last commanded trajectory. The move takes at least `standing_pose_duration`
+seconds (16 by default) and extends if needed to respect the speed limit.
+`standing_pose` lists joint angles in radians in `joints` order. [Servo configuration](servo_node/config/servos.yaml)
+
+On hardware, the service rejects the request if any servo lacks calibration or
+a target falls outside its calibrated range.
+A successful response confirms that the node accepted the trajectory.
+
 ## Calibration
 
 The existing calibration interfaces are retained in ROS 2. `Catix/Servo` uses

@@ -7,5 +7,9 @@ servo_node:
              rear_left_hip_joint, rear_left_knee_joint]
     channels: [0, 1, 2, 3, 4, 5, 6, 7]
     backend: simulation
+    # Standing pose in radians, in the same order as joints (hip +/-60°, knee +/-75°).
+    standing_pose: [-1.0471975512, -1.3089969390, 1.0471975512, 1.3089969390,
+                    -1.0471975512, -1.3089969390, 1.0471975512, 1.3089969390]
+    standing_pose_duration: 16.0
     # Speed used to plan joint movements, in radians per second.
     max_velocity: 0.1

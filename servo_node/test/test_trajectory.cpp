@@ -85,3 +85,17 @@ TEST(ServoTrajectory, RejectsInfeasibleSegmentAndKeepsSlowerTrajectory)
     EXPECT_FALSE(planner.setTarget(0, std::numeric_limits<double>::quiet_NaN(), START, reason));
     EXPECT_DOUBLE_EQ(duration(planner), 3.0);
 }
+
+TEST(ServoTrajectory, PoseUsesLongestMoveFromCurrentPlannedPosition)
+{
+    ServoTrajectory planner({"hip", "knee"}, 0.5);
+    std::string reason;
+    ASSERT_TRUE(planner.setTarget(0, 0.5, START, reason)) << reason;
+
+    ASSERT_TRUE(planner.setTargetPose({-0.25, 0.25}, after(0.5), reason)) << reason;
+    EXPECT_DOUBLE_EQ(duration(planner), 1.0);
+    planner.updateCommandedPositions(after(1.0));
+    EXPECT_EQ(planner.getCommandedPositions(), (std::vector<double>{0.0, 0.125}));
+    EXPECT_FALSE(planner.setTargetPose({0.0}, after(1.0), reason));
+    EXPECT_EQ(planner.getTrajectory().points.back().positions, (std::vector<double>{-0.25, 0.25}));
+}

@@ -16,10 +16,12 @@ namespace servo
 
     public:
         bool isCalibrated() const;
+        bool isAngleInCalibratedRange(double angleRadians) const;
         bool setAngle(double angleRadians) override;
         void setParameters(servo::ServoParameters servoParameters) override;
 
     private:
+        double signalStrengthForAngle(double angleRadians) const;
         void fixIncorrectLimits();
 
     private:

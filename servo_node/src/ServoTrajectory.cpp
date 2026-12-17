@@ -44,8 +44,40 @@ bool ServoTrajectory::setTarget(size_t servoIndex, double angle, const rclcpp::T
     }
 
     updateCommandedPositions(now);
-    const double moveTime = std::abs(angle - commandedPositions[servoIndex]) / maximumVelocity;
-    const double duration = std::max({MINIMUM_POINT_DURATION, minimumCommandDuration, moveTime});
+    auto positions = commandedPositions;
+    positions[servoIndex] = angle;
+    return startMove(std::move(positions), now, rejectionReason);
+}
+
+bool ServoTrajectory::setTargetPose(const std::vector<double>& positions, const rclcpp::Time& now,
+    std::string& rejectionReason, double minimumDuration)
+{
+    if (positions.size() != jointNames.size() ||
+        !std::all_of(positions.begin(), positions.end(), [](double angle) { return std::isfinite(angle); }))
+    {
+        rejectionReason = "provide one finite position per joint";
+        return false;
+    }
+    if (!std::isfinite(minimumDuration) || minimumDuration < 0)
+    {
+        rejectionReason = "minimum movement time must be finite and nonnegative";
+        return false;
+    }
+
+    updateCommandedPositions(now);
+    return startMove(positions, now, rejectionReason, minimumDuration);
+}
+
+bool ServoTrajectory::startMove(std::vector<double> positions, const rclcpp::Time& now,
+    std::string& rejectionReason, double minimumDuration)
+{
+    double longestMove = 0.0;
+    for (size_t i = 0; i < positions.size(); ++i)
+    {
+        longestMove = std::max(longestMove, std::abs(positions[i] - commandedPositions[i]));
+    }
+    const double moveTime = longestMove / maximumVelocity;
+    const double duration = std::max({MINIMUM_POINT_DURATION, minimumCommandDuration, minimumDuration, moveTime});
     const double durationNs = std::ceil(duration * NANOSECONDS_PER_SECOND);
     if (!std::isfinite(durationNs) || durationNs >= POINT_TIME_LIMIT_NS)
     {
@@ -55,8 +87,7 @@ bool ServoTrajectory::setTarget(size_t servoIndex, double angle, const rclcpp::T
 
     const auto timeNs = static_cast<int64_t>(durationNs);
     trajectory_msgs::msg::JointTrajectoryPoint point;
-    point.positions = commandedPositions;
-    point.positions[servoIndex] = angle;
+    point.positions = std::move(positions);
     point.time_from_start.sec = timeNs / NANOSECONDS_PER_SECOND;
     point.time_from_start.nanosec = timeNs % NANOSECONDS_PER_SECOND;
 
