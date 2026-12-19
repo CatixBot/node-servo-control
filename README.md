@@ -18,21 +18,23 @@ upper joint first in each pair.
 
 ## Usage
 
-Keep `docker-compose`, `3d-printing-model`, `node-servo-control` and `Messages`
-next to each other. In `docker-compose`, build the packages:
+From `docker-compose` on your workstation, start Gazebo and wait for the model
+to settle in its initial pose.
 
 ```bash
-./run.sh dev colcon build --packages-up-to catixbot_description
+./run.sh sim
 ```
 
-[Start Gazebo using the model instructions](https://github.com/CatixBot/3d-printing-model#physics-simulation).
-It starts this node automatically. In another terminal, command servo 0 to
-0.03 radians (about 1.7°):
+With locomotion stopped, open another terminal in `docker-compose` and move
+servo 0 (the front left upper joint) to 0.03 radians (about 1.7°).
 
 ```bash
-./run.sh dev ros2 topic pub --once /Catix/Servo catix_messages/msg/ServoState \
+./run.sh client ros2 topic pub --once /Catix/Servo catix_messages/msg/ServoState \
   "{servo_index: 0, rotate_angle: 0.03}"
 ```
+
+Watch the joint in Gazebo. Repeat the command with `0.0` to return the joint to
+zero. Press `Ctrl+C` in the simulation terminal to close Gazebo when finished.
 
 For several joints or a chosen movement time, publish
 `trajectory_msgs/msg/JointTrajectory` to `/servo_control/joint_trajectory`.
